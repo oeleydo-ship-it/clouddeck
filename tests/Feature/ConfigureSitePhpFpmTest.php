@@ -43,6 +43,20 @@ class ConfigureSitePhpFpmTest extends TestCase
         );
     }
 
+    public function test_fastcgi_header_buffers_are_raised_for_every_site_on_the_server(): void
+    {
+        // Seen in production: an 8.7 KB response header (Vite Link preloads, CSP, cookies) made
+        // Nginx answer 502 "upstream sent too big header" with the stock 4 KB buffer.
+        $script = $this->script();
+
+        $this->assertStringContainsString('/etc/nginx/conf.d/uplary-fastcgi-buffers.conf', $script);
+        $this->assertStringContainsString('fastcgi_buffer_size 32k;', $script);
+        $this->assertStringContainsString('fastcgi_buffers 16 16k;', $script);
+        // A server that already sets these at http level would reject a duplicate: back out.
+        $this->assertStringContainsString('rm -f "${FASTCGI_BUFFERS}"', $script);
+        $this->assertLessThan(strrpos($script, 'systemctl reload nginx'), strpos($script, 'uplary-fastcgi-buffers.conf'));
+    }
+
     public function test_a_failed_unit_is_reset_and_restarted_once(): void
     {
         $script = $this->script();

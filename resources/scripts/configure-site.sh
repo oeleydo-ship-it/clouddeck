@@ -380,5 +380,24 @@ NGINX
 
 configure_multisite_origin
 
+# Laravel/Inertia responses carry large headers (Vite Link preloads, CSP, cookies). The stock
+# 4 KB fastcgi_buffer_size made Nginx answer 502 "upstream sent too big header". conf.d is
+# included in the http block, so this covers every site, Certbot-managed blocks included.
+FASTCGI_BUFFERS="/etc/nginx/conf.d/uplary-fastcgi-buffers.conf"
+if [ "${PLATFORM}" != "react" ] && [ ! -f "${FASTCGI_BUFFERS}" ]; then
+  cat > "${FASTCGI_BUFFERS}" <<'NGINX'
+# Written by Uplary: room for large Laravel response headers.
+fastcgi_buffer_size 32k;
+fastcgi_buffers 16 16k;
+NGINX
+  if nginx -t >/dev/null 2>&1; then
+    echo "Raised the Nginx FastCGI header buffers"
+  else
+    # The server already sets these at http level; a duplicate would stop Nginx.
+    rm -f "${FASTCGI_BUFFERS}"
+    echo "Kept the server's own Nginx FastCGI buffer settings"
+  fi
+fi
+
 nginx -t
 systemctl reload nginx

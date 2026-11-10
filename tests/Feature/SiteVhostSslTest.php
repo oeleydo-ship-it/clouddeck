@@ -46,7 +46,9 @@ class SiteVhostSslTest extends TestCase
     {
         $script = file_get_contents(resource_path('scripts/configure-site.sh'));
 
-        $this->assertStringContainsString('for pool in /etc/php/*/fpm/pool.d/uplary-"${DOMAIN}".conf', $script);
+        // Every version's pools are checked; the site's own pool name is one of the matches.
+        $this->assertStringContainsString('for pool in /etc/php/*/fpm/pool.d/*.conf; do', $script);
+        $this->assertStringContainsString('[ "$(basename "${pool}")" != "uplary-${DOMAIN}.conf" ]', $script);
         $this->assertStringContainsString('rm -f "${pool}"', $script);
         $this->assertStringContainsString('systemctl reload "php${old_version}-fpm"', $script);
     }

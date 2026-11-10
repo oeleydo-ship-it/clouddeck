@@ -34,10 +34,21 @@ if [ -z "$versions" ]; then
 fi
 
 installed_for=""
+not_loaded=""
 for version in $versions; do
     if retry_on_apt_lock apt-get install -y "php${version}-${EXTENSION}"; then
-        systemctl reload "php${version}-fpm" 2>/dev/null || true
         installed_for="${installed_for} ${version}"
+        # Running FPM workers only see a new extension after a reload. A failed reload used
+        # to be ignored, so a site kept running without the extension that was "installed".
+        if systemctl is-enabled --quiet "php${version}-fpm" 2>/dev/null || systemctl is-active --quiet "php${version}-fpm"; then
+            if ! systemctl reload-or-restart "php${version}-fpm"; then
+                echo "PHP ${version}-FPM could not be reloaded:" >&2
+                journalctl -u "php${version}-fpm" --no-pager -n 15 2>&1 | tail -n 15 >&2 || true
+            fi
+        fi
+        if ! "php-fpm${version}" -m 2>/dev/null | grep -qix "${EXTENSION}"; then
+            not_loaded="${not_loaded} ${version}"
+        fi
     fi
 done
 
@@ -46,4 +57,9 @@ if [ -z "$installed_for" ]; then
     exit 65
 fi
 
-echo "Installed php-${EXTENSION} for PHP version(s):${installed_for}"
+if [ -n "$not_loaded" ]; then
+    echo "php-${EXTENSION} is installed but PHP-FPM does not load it for version(s):${not_loaded}" >&2
+    exit 66
+fi
+
+echo "Installed and loaded php-${EXTENSION} for PHP version(s):${installed_for}"
