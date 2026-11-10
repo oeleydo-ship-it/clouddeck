@@ -61,18 +61,29 @@ if [ "${PLATFORM}" != "react" ]; then
   fi
 
   TARGET_POOL="/etc/php/${PHP_VERSION}/fpm/pool.d/uplary-${DOMAIN}.conf"
+  SITE_SOCKET="/run/php/uplary-${DOMAIN}.sock"
 
-  # A PHP-version change used to leave the site's old pool behind. Both FPM masters
-  # would then claim the same per-site socket and the newly selected version could not
-  # start. Remove the stale pool and reload its owner before creating the new one.
-  for pool in /etc/php/*/fpm/pool.d/uplary-"${DOMAIN}".conf; do
+  # The pool's listen address, without spaces (empty when the file has none).
+  pool_listen() {
+    awk -F= '/^[[:space:]]*listen[[:space:]]*=/ { gsub(/[[:space:]]/, "", $2); print $2; exit }' "$1"
+  }
+
+  # Exactly one pool may own this site's socket. A PHP-version change used to leave the
+  # old pool behind, and a copied or renamed pool file does the same: two pools then
+  # claim one socket and the selected version cannot start, although "php-fpm -t"
+  # passes. Remove every other pool that listens on it, in any installed version.
+  for pool in /etc/php/*/fpm/pool.d/*.conf; do
     if [ ! -e "${pool}" ] || [ "${pool}" = "${TARGET_POOL}" ]; then
+      continue
+    fi
+    if [ "$(basename "${pool}")" != "uplary-${DOMAIN}.conf" ] && [ "$(pool_listen "${pool}")" != "${SITE_SOCKET}" ]; then
       continue
     fi
     old_version="${pool#/etc/php/}"
     old_version="${old_version%%/*}"
+    echo "Removing ${pool}: it also listens on this site's PHP socket."
     rm -f "${pool}"
-    if systemctl is-active --quiet "php${old_version}-fpm"; then
+    if [ "${old_version}" != "${PHP_VERSION}" ] && systemctl is-active --quiet "php${old_version}-fpm"; then
       systemctl reload "php${old_version}-fpm"
     fi
   done
@@ -81,7 +92,7 @@ if [ "${PLATFORM}" != "react" ]; then
 [uplary-${DOMAIN}]
 user = www-data
 group = www-data
-listen = /run/php/uplary-${DOMAIN}.sock
+listen = ${SITE_SOCKET}
 listen.owner = www-data
 listen.group = www-data
 pm = dynamic
@@ -90,11 +101,51 @@ pm.start_servers = 2
 pm.min_spare_servers = 1
 pm.max_spare_servers = 3
 POOL
+
+  # Another site can leave a pool in this version while a different PHP version is the one
+  # actually serving its socket (an older version switch). FPM then refuses to start this
+  # whole version: "Another FPM instance seems to already listen on ...". Keep what serves
+  # that site now and set this version's copy aside, renamed rather than deleted; that
+  # site's own next deploy writes its pool for the version it is set to.
+  for pool in /etc/php/"${PHP_VERSION}"/fpm/pool.d/*.conf; do
+    if [ ! -e "${pool}" ] || [ "${pool}" = "${TARGET_POOL}" ]; then
+      continue
+    fi
+    socket="$(pool_listen "${pool}")"
+    [ -n "${socket}" ] || continue
+    for other in /etc/php/*/fpm/pool.d/*.conf; do
+      case "${other}" in "/etc/php/${PHP_VERSION}/"*) continue ;; esac
+      [ -e "${other}" ] || continue
+      [ "$(pool_listen "${other}")" = "${socket}" ] || continue
+      other_version="${other#/etc/php/}"
+      other_version="${other_version%%/*}"
+      if systemctl is-active --quiet "php${other_version}-fpm"; then
+        echo "Setting ${pool} aside: PHP ${other_version} already serves ${socket}."
+        mv -f "${pool}" "${pool}.uplary-disabled"
+        break
+      fi
+    done
+  done
+
   "php-fpm${PHP_VERSION}" -t
   # The package can remain installed while the service is stopped after a reboot or
   # manual operation. reload refuses to start an inactive unit and blocks every retry.
   systemctl enable "php${PHP_VERSION}-fpm"
-  systemctl reload-or-restart "php${PHP_VERSION}-fpm"
+  if ! systemctl reload-or-restart "php${PHP_VERSION}-fpm"; then
+    # A unit that failed once stays "failed" and systemd can refuse further starts
+    # (start-limit). Clear that state and try one clean restart.
+    systemctl reset-failed "php${PHP_VERSION}-fpm" || true
+    sleep 2
+    if ! systemctl restart "php${PHP_VERSION}-fpm"; then
+      # Without this the deploy log only says "Job ... failed". Print the service's own
+      # error so the cause (port or socket in use, log permissions, ...) is visible.
+      echo "PHP ${PHP_VERSION}-FPM failed to start. Service output:" >&2
+      systemctl status "php${PHP_VERSION}-fpm" --no-pager -l 2>&1 | tail -n 15 >&2 || true
+      journalctl -u "php${PHP_VERSION}-fpm" --no-pager -n 40 2>&1 | tail -n 40 >&2 || true
+      tail -n 20 "/var/log/php${PHP_VERSION}-fpm.log" >&2 2>/dev/null || true
+      exit 1
+    fi
+  fi
 fi
 
 write_http_vhost() {
