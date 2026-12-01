@@ -60,8 +60,11 @@ if [ "${ENABLED}" = "yes" ]; then
             ARGS="reverb:start --host=127.0.0.1 --port=${PORT}"
             NUMPROCS=1
             mkdir -p /etc/nginx/uplary
+            # Only Reverb's own paths: WebSockets on /app/<key>, and the HTTP API the app publishes
+            # events through (/apps/<id>/events, batch_events, channels, connections, users).
+            # Matching every /apps path stole the site's own /apps pages and Reverb answered "Not found.".
 cat > "${PROXY}" <<PROXYCONF
-location ~ ^/(app|apps)(/|\$) {
+location ~ ^/(app/|apps/[^/]+/(events|batch_events|channels|connections|users)(/|\$)) {
     proxy_pass http://127.0.0.1:${PORT};
     proxy_http_version 1.1;
     proxy_set_header Host \$host;
